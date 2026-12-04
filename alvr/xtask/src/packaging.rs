@@ -39,15 +39,18 @@ pub fn include_licenses(root_path: &Path, gpl: bool) {
     }
 
     // Gather licenses with cargo about
-    cmd!(sh, "cargo install cargo-about --version 0.6.4")
+    // No-op when this exact version is already installed (CI restores it from cache).
+    cmd!(sh, "cargo install --locked cargo-about --version 0.8.4")
         .run()
         .unwrap();
     let licenses_template = afs::crate_dir("xtask").join("licenses_template.hbs");
-    let licenses_content = cmd!(sh, "cargo about generate {licenses_template}")
-        .read()
-        .unwrap();
-    sh.write_file(licenses_dir.join("dependencies.html"), licenses_content)
-        .unwrap();
+    let output_file = licenses_dir.join("dependencies.html");
+    cmd!(
+        sh,
+        "cargo about generate {licenses_template} --output-file {output_file}"
+    )
+    .run()
+    .unwrap();
 }
 
 pub fn package_streamer(
@@ -59,7 +62,7 @@ pub fn package_streamer(
 ) {
     let sh = Shell::new().unwrap();
 
-    dependencies::prepare_server_deps(platform, skip_admin_priv, enable_nvenc);
+    dependencies::prepare_server_deps(platform, skip_admin_priv, enable_nvenc, gpl);
 
     build::build_streamer(Profile::Distribution, gpl, root, true, false, false);
 

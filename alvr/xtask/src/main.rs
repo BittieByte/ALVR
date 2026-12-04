@@ -216,10 +216,15 @@ fn main() {
                                 OpenXRLoadersSelection::All,
                             );
                         } else {
-                            dependencies::prepare_server_deps(Some(platform), for_ci, !no_nvidia);
+                            dependencies::prepare_server_deps(
+                                Some(platform),
+                                for_ci,
+                                !no_nvidia,
+                                gpl,
+                            );
                         }
                     } else {
-                        dependencies::prepare_server_deps(platform, for_ci, !no_nvidia);
+                        dependencies::prepare_server_deps(platform, for_ci, !no_nvidia, gpl);
 
                         dependencies::build_android_deps(
                             for_ci,

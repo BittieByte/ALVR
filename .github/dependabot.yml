@@ -1,14 +1,11 @@
-# To get started with Dependabot version updates, you'll need to specify which
-# package ecosystems to update and where the package manifests are located.
-# Please see the documentation for all configuration options:
-# https://help.github.com/github/administering-a-repository/configuration-options-for-dependency-updates
-
+# Keeps the SHA-pinned actions in .github/workflows up to date with small weekly PRs.
+# (Enable Dependabot version updates for the repository in Settings > Advanced Security.)
 version: 2
 updates:
-  - package-ecosystem: "cargo" # See documentation for possible values
-    directory: "/" # Location of package manifests
+  - package-ecosystem: github-actions
+    directory: /
     schedule:
-      interval: "monthly"
-    ignore:
-      - dependency-name: "*"
-        update-types: [ "version-update:semver-minor","version-update:semver-patch" ]
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
