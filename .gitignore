@@ -73,3 +73,7 @@ CMakeLists.txt
 cmake-build-debug/
 
 *.jks
+settings.local.json
+
+# Claude Code
+CLAUDE.md

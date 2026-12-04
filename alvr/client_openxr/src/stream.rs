@@ -3,22 +3,22 @@ use crate::{
     interaction::{self, InteractionContext, InteractionSourcesConfig},
 };
 use alvr_client_core::{
-    ClientCoreContext,
+    ClientCoreContext, VideoFrameMetadata,
     video_decoder::{self, VideoDecoderConfig, VideoDecoderSource},
 };
 use alvr_common::{
-    DETACHED_CONTROLLER_LEFT_ID, DETACHED_CONTROLLER_RIGHT_ID, HAND_LEFT_ID, HAND_RIGHT_ID,
-    HEAD_ID, Pose, RelaxedAtomic, ViewParams,
+    AlvrFoveatedEncodingParams, DETACHED_CONTROLLER_LEFT_ID, DETACHED_CONTROLLER_RIGHT_ID,
+    HAND_LEFT_ID, HAND_RIGHT_ID, HEAD_ID, Pose, RelaxedAtomic, ViewParams,
     anyhow::Result,
     error,
     glam::{UVec2, Vec2},
     parking_lot::RwLock,
 };
 use alvr_graphics::{GraphicsContext, StreamRenderer, StreamViewParams};
-use alvr_packets::{RealTimeConfig, StreamConfig, TrackingData};
+use alvr_packets::{ClientStreamConfig, RealTimeConfig, TrackingData};
 use alvr_session::{
     ClientsideFoveationConfig, ClientsideFoveationMode, ClientsidePostProcessingConfig, CodecType,
-    FoveatedEncodingConfig, MediacodecProperty, PassthroughMode, UpscalingConfig,
+    MediacodecProperty, PassthroughMode, UpscalingConfig,
 };
 use alvr_system_info::Platform;
 use openxr as xr;
@@ -38,7 +38,7 @@ pub struct ParsedStreamConfig {
     pub encoding_gamma: f32,
     pub enable_hdr: bool,
     pub passthrough: Option<PassthroughMode>,
-    pub foveated_encoding_config: Option<FoveatedEncodingConfig>,
+    pub foveated_encoding_config: Option<AlvrFoveatedEncodingParams>,
     pub clientside_foveation_config: Option<ClientsideFoveationConfig>,
     pub clientside_post_processing: Option<ClientsidePostProcessingConfig>,
     pub upscaling: Option<UpscalingConfig>,
@@ -50,18 +50,14 @@ pub struct ParsedStreamConfig {
 }
 
 impl ParsedStreamConfig {
-    pub fn new(config: &StreamConfig) -> Self {
+    pub fn new(config: &ClientStreamConfig) -> Self {
         Self {
             view_resolution: config.negotiated_config.view_resolution,
             refresh_rate_hint: config.negotiated_config.refresh_rate_hint,
             encoding_gamma: config.negotiated_config.encoding_gamma,
             enable_hdr: config.negotiated_config.enable_hdr,
             passthrough: config.settings.video.passthrough.as_option().cloned(),
-            foveated_encoding_config: config
-                .negotiated_config
-                .enable_foveated_encoding
-                .then(|| config.settings.video.foveated_encoding.as_option().cloned())
-                .flatten(),
+            foveated_encoding_config: config.negotiated_config.foveated_encoding,
             clientside_foveation_config: config
                 .settings
                 .video
@@ -91,7 +87,7 @@ pub struct StreamContext {
     stage_reference_space: Arc<xr::Space>,
     view_reference_space: Arc<xr::Space>,
     swapchains: [xr::Swapchain<xr::OpenGlEs>; 2],
-    last_good_view_params: [ViewParams; 2],
+    last_good_video_frame_metadata: VideoFrameMetadata,
     input_thread: Option<JoinHandle<()>>,
     input_thread_running: Arc<RelaxedAtomic>,
     config: ParsedStreamConfig,
@@ -192,11 +188,10 @@ impl StreamContext {
                     .collect(),
             ],
             format,
-            config.foveated_encoding_config.clone(),
-            core_ctx.platform() != Platform::Lynx
-                && !((core_ctx.platform().is_pico()
-                    || (core_ctx.platform() == Platform::SamsungGalaxyXR))
-                    && config.enable_hdr),
+            config.foveated_encoding_config,
+            !((core_ctx.platform().is_pico()
+                || (core_ctx.platform() == Platform::SamsungGalaxyXR))
+                && config.enable_hdr),
             // TODO: Find a driver heuristic for the limited range bug instead?
             core_ctx.platform() != Platform::SamsungGalaxyXR && !config.enable_hdr,
             config.encoding_gamma,
@@ -236,7 +231,10 @@ impl StreamContext {
             stage_reference_space,
             view_reference_space,
             swapchains,
-            last_good_view_params: [ViewParams::DUMMY; 2],
+            last_good_video_frame_metadata: VideoFrameMetadata {
+                view_params: [ViewParams::DUMMY; 2],
+                foveation_center_shifts: None,
+            },
             input_thread: None,
             input_thread_running,
             config,
@@ -356,16 +354,27 @@ impl StreamContext {
             }
         }
 
-        let (timestamp, view_params, buffer_ptr) =
+        let (timestamp, frame_metadata, buffer_ptr) =
             if let Some((timestamp, buffer_ptr)) = frame_result {
-                let view_params = self.core_context.report_compositor_start(timestamp);
+                if let Some(metadata) = self.core_context.report_compositor_start(timestamp) {
+                    self.last_good_video_frame_metadata = VideoFrameMetadata {
+                        foveation_center_shifts: metadata
+                            .foveation_center_shifts
+                            .or(self.last_good_video_frame_metadata.foveation_center_shifts),
+                        ..metadata
+                    };
+                }
 
-                self.last_good_view_params = view_params;
-
-                (timestamp, view_params, buffer_ptr)
+                // Keep displaying new images even when their metadata is unavailable.
+                (timestamp, self.last_good_video_frame_metadata, buffer_ptr)
             } else {
-                (vsync_time, self.last_good_view_params, ptr::null_mut())
+                (
+                    vsync_time,
+                    self.last_good_video_frame_metadata,
+                    ptr::null_mut(),
+                )
             };
+        let view_params = frame_metadata.view_params;
 
         let left_swapchain_idx = self.swapchains[0].acquire_image().unwrap();
         let right_swapchain_idx = self.swapchains[1].acquire_image().unwrap();
@@ -436,6 +445,9 @@ impl StreamContext {
                 },
             ],
             self.config.passthrough.as_ref(),
+            frame_metadata
+                .foveation_center_shifts
+                .map(|centers| centers.map(Vec2::from_array)),
         );
 
         self.swapchains[0].release_image().unwrap();
@@ -530,7 +542,8 @@ fn stream_input_loop(
     let mut deadline = Instant::now();
     let frame_interval = Duration::from_secs_f32(1.0 / refresh_rate);
     while running.value() {
-        let int_ctx = &*interaction_ctx.read();
+        let int_ctx_lock = interaction_ctx.read();
+        let int_ctx = &*int_ctx_lock;
         // Streaming related inputs are updated here. Make sure every input poll is done in this
         // thread
         if let Err(e) = xr_session.sync_actions(&[(&int_ctx.action_set).into()]) {
@@ -614,8 +627,11 @@ fn stream_input_loop(
 
         let face = interaction::get_face_data(
             &xr_session,
+            core_ctx.platform(),
             &int_ctx.face_sources,
+            stage_reference_space,
             view_reference_space,
+            head_motion.pose.orientation,
             now,
         );
 
@@ -627,6 +643,8 @@ fn stream_input_loop(
         if let Some(source) = &int_ctx.body_source {
             device_motions.append(&mut interaction::get_bd_motion_trackers(source, now));
         }
+
+        drop(int_ctx_lock);
 
         // Even though the server is already adding the motion-to-photon latency, here we use
         // target_time as the poll_timestamp to compensate for the fact that video frames are sent
@@ -644,7 +662,8 @@ fn stream_input_loop(
             body,
         });
 
-        let button_entries = interaction::update_buttons(&xr_session, &int_ctx.button_actions);
+        let button_entries =
+            interaction::update_buttons(&xr_session, &interaction_ctx.read().button_actions);
         if !button_entries.is_empty() {
             core_ctx.send_buttons(button_entries);
         }

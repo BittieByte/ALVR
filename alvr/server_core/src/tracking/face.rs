@@ -1,6 +1,6 @@
 use alvr_common::{anyhow::Result, glam::EulerRot};
 use alvr_packets::{FaceData, FaceExpressions};
-use alvr_session::FaceTrackingSinkConfig;
+use alvr_session::FaceTrackingSocialPresenceSinkConfig;
 use rosc::{OscMessage, OscPacket, OscType};
 use std::{f32::consts::PI, net::UdpSocket};
 
@@ -9,16 +9,16 @@ const RAD_TO_DEG: f32 = 180.0 / PI;
 const VRCFT_PORT: u16 = 0xA1F7;
 
 pub struct FaceTrackingSink {
-    config: FaceTrackingSinkConfig,
+    config: FaceTrackingSocialPresenceSinkConfig,
     socket: UdpSocket,
     packet_buffer: Vec<u8>,
 }
 
 impl FaceTrackingSink {
-    pub fn new(config: FaceTrackingSinkConfig, local_osc_port: u16) -> Result<Self> {
+    pub fn new(config: FaceTrackingSocialPresenceSinkConfig, local_osc_port: u16) -> Result<Self> {
         let port = match config {
-            FaceTrackingSinkConfig::VrchatEyeOsc { port } => port,
-            FaceTrackingSinkConfig::VrcFaceTracking => VRCFT_PORT,
+            FaceTrackingSocialPresenceSinkConfig::VrchatEyeOsc { port } => port,
+            FaceTrackingSocialPresenceSinkConfig::VrcFaceTracking => VRCFT_PORT,
         };
 
         let socket = UdpSocket::bind(format!("127.0.0.1:{local_osc_port}"))?;
@@ -53,7 +53,7 @@ impl FaceTrackingSink {
 
     pub fn send_tracking(&mut self, face_data: &FaceData) {
         match self.config {
-            FaceTrackingSinkConfig::VrchatEyeOsc { .. } => {
+            FaceTrackingSocialPresenceSinkConfig::VrchatEyeOsc { .. } => {
                 if let [Some(left), Some(right)] = face_data.eyes_social {
                     let (left_pitch, left_yaw, _) = left.to_euler(EulerRot::XYZ);
                     let (right_pitch, right_yaw, _) = right.to_euler(EulerRot::XYZ);
@@ -81,7 +81,7 @@ impl FaceTrackingSink {
 
                 let (left_eye_blink, right_eye_blink) = match &face_data.face_expressions {
                     Some(FaceExpressions::Fb(items)) => (Some(items[12]), Some(items[13])),
-                    Some(FaceExpressions::Pico(items)) => (Some(items[28]), Some(items[38])),
+                    Some(FaceExpressions::Bd(items)) => (Some(items[28]), Some(items[38])),
                     Some(FaceExpressions::Htc { eye, .. }) => {
                         (eye.as_ref().map(|v| v[0]), eye.as_ref().map(|v| v[2]))
                     }
@@ -100,7 +100,7 @@ impl FaceTrackingSink {
                     );
                 }
             }
-            FaceTrackingSinkConfig::VrcFaceTracking => {
+            FaceTrackingSocialPresenceSinkConfig::VrcFaceTracking => {
                 self.packet_buffer.clear();
 
                 if let [Some(left_quat), Some(right_quat)] = face_data.eyes_social {
@@ -115,7 +115,7 @@ impl FaceTrackingSink {
                     Some(FaceExpressions::Fb(items)) => {
                         self.append_packet_vrcft(*b"Face2Fb\0", items);
                     }
-                    Some(FaceExpressions::Pico(items)) => {
+                    Some(FaceExpressions::Bd(items)) => {
                         self.append_packet_vrcft(*b"FacePico", items);
                     }
                     Some(FaceExpressions::Htc { eye, lip }) => {

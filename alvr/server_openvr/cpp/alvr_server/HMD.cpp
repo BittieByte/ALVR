@@ -4,23 +4,22 @@
 #include "Logger.h"
 #include "Paths.h"
 #include "PoseHistory.h"
-#include "Settings.h"
 #include "Utils.h"
 #include "ViveTrackerProxy.h"
 #include "bindings.h"
+#include <cfloat>
+#include <memory>
 
 #ifdef _WIN32
 #include "platform/win32/CEncoder.h"
 #elif __APPLE__
 #include "platform/macos/CEncoder.h"
-#else
-#include "platform/linux/CEncoder.h"
 #endif
 
 Hmd::Hmd()
     : TrackedDevice(
           HEAD_ID,
-          Settings::Instance().m_TrackingRefOnly ? vr::TrackedDeviceClass_TrackingReference
+          Settings_Instance()->m_trackingRefOnly ? vr::TrackedDeviceClass_TrackingReference
                                                  : vr::TrackedDeviceClass_HMD
       )
     , m_baseComponentsInitialized(false)
@@ -29,14 +28,14 @@ Hmd::Hmd()
 
     auto dummy_fov = FfiFov { -1.0, 1.0, 1.0, -1.0 };
     auto dummy_pose = FfiPose { { 0, 0, 0, 1 }, { 0, 0, 0 } };
-    auto dummy_view_params = FfiViewParams { dummy_pose, dummy_fov };
+    auto dummy_m_viewParams = FfiViewParams { dummy_pose, dummy_fov };
 
-    this->view_params[0] = dummy_view_params;
-    this->view_params[1] = dummy_view_params;
+    this->m_viewParams[0] = dummy_m_viewParams;
+    this->m_viewParams[1] = dummy_m_viewParams;
 
     m_poseHistory = std::make_shared<PoseHistory>();
 
-    if (Settings::Instance().m_enableViveTrackerProxy) {
+    if (Settings_Instance()->m_enableViveTrackerProxy) {
         m_viveTrackerProxy = std::make_unique<ViveTrackerProxy>(*this);
         if (!vr::VRServerDriverHost()->TrackedDeviceAdded(
                 m_viveTrackerProxy->GetSerialNumber(),
@@ -50,14 +49,15 @@ Hmd::Hmd()
 
 Hmd::~Hmd() {
     Debug("Hmd::destructor");
+    ShutdownRuntime();
 
+#ifdef _WIN32
     if (m_encoder) {
         Debug("Hmd::~Hmd(): Stopping encoder...\n");
         m_encoder->Stop();
         m_encoder.reset();
     }
 
-#ifdef _WIN32
     if (m_D3DRender) {
         m_D3DRender->Shutdown();
         m_D3DRender.reset();
@@ -72,38 +72,28 @@ bool Hmd::activate() {
 
     SetOpenvrProps((void*)this, this->device_id);
 
+#if !defined(_WIN32) && !defined(__APPLE__)
+    // The property has no type suffix in the header, so the generated key
+    // enum cannot name it and it is set here instead of the props path.
+    vr_properties->SetBoolProperty(
+        this->prop_container, vr::Prop_Hmd_AllowsClientToControlTextureIndex, true
+    );
+#endif
+
     vr_properties->SetFloatProperty(
         this->prop_container,
         vr::Prop_DisplayFrequency_Float,
-        static_cast<float>(Settings::Instance().m_refreshRate)
+        static_cast<float>(Settings_Instance()->m_refreshRate)
     );
 
     vr::VRDriverInput()->CreateBooleanComponent(this->prop_container, "/proximity", &m_proximity);
 
-#ifdef _WIN32
     float originalIPD
         = vr::VRSettings()->GetFloat(vr::k_pch_SteamVR_Section, vr::k_pch_SteamVR_IPD_Float);
     vr::VRSettings()->SetFloat(vr::k_pch_SteamVR_Section, vr::k_pch_SteamVR_IPD_Float, 0.063);
-#endif
 
     HmdMatrix_SetIdentity(&m_eyeToHeadLeft);
     HmdMatrix_SetIdentity(&m_eyeToHeadRight);
-
-// Disable async reprojection on Linux. Windows interface uses IVRDriverDirectModeComponent
-// which never applies reprojection
-// Also Disable async reprojection on vulkan
-#ifndef _WIN32
-    vr::VRSettings()->SetBool(
-        vr::k_pch_SteamVR_Section,
-        vr::k_pch_SteamVR_EnableLinuxVulkanAsync_Bool,
-        Settings::Instance().m_enableLinuxVulkanAsyncCompute
-    );
-    vr::VRSettings()->SetBool(
-        vr::k_pch_SteamVR_Section,
-        vr::k_pch_SteamVR_DisableAsyncReprojection_Bool,
-        !Settings::Instance().m_enableLinuxAsyncReprojection
-    );
-#endif
 
     if (!m_baseComponentsInitialized) {
         m_baseComponentsInitialized = true;
@@ -119,11 +109,11 @@ bool Hmd::activate() {
             // Prop_GraphicsAdapterLuid_Uint64 is only for redirect display and is ignored on direct
             // mode driver. So we can't specify an adapter for vrcompositor. m_nAdapterIndex is set
             // 0 on the dashboard.
-            if (!m_D3DRender->Initialize(Settings::Instance().m_nAdapterIndex)) {
+            if (!m_D3DRender->Initialize(Settings_Instance()->m_nAdapterIndex)) {
                 Error(
                     "Could not create graphics device for adapter %d.  Requires a minimum of two "
                     "graphics cards.\n",
-                    Settings::Instance().m_nAdapterIndex
+                    Settings_Instance()->m_nAdapterIndex
                 );
                 return false;
             }
@@ -139,6 +129,8 @@ bool Hmd::activate() {
 
             m_directModeComponent
                 = std::make_shared<OvrDirectModeComponent>(m_D3DRender, m_poseHistory);
+#elif __linux__
+            m_directModeComponent = std::make_shared<OvrDirectModeComponent>(m_poseHistory);
 #endif
         }
 
@@ -166,7 +158,7 @@ void* Hmd::get_component(const char* component_name_and_version) {
         return (vr::IVRDisplayComponent*)this;
     }
 
-#ifdef _WIN32
+#ifndef __APPLE__
     if (name_and_vers == vr::IVRDriverDirectModeComponent_Version) {
         return m_directModeComponent.get();
     }
@@ -206,23 +198,28 @@ void Hmd::OnPoseUpdated(uint64_t targetTimestampNs, FfiDeviceMotion motion) {
 
     if (m_viveTrackerProxy)
         m_viveTrackerProxy->update();
-
-#if !defined(_WIN32) && !defined(__APPLE__)
-    // This has to be set after initialization is done, because something in vrcompositor is
-    // setting it to 90Hz in the meantime
-    if (!m_refreshRateSet && m_encoder && m_encoder->IsConnected()) {
-        m_refreshRateSet = true;
-        vr::VRProperties()->SetFloatProperty(
-            this->prop_container,
-            vr::Prop_DisplayFrequency_Float,
-            static_cast<float>(Settings::Instance().m_refreshRate)
-        );
-    }
-#endif
 }
 
 void Hmd::StartStreaming() {
     Debug("Hmd::StartStreaming");
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+    // Set at streaming start rather than activation because vrcompositor
+    // overwrites the display frequency after activation.
+    vr::VRProperties()->SetFloatProperty(
+        this->prop_container,
+        vr::Prop_DisplayFrequency_Float,
+        static_cast<float>(Settings_Instance()->m_refreshRate)
+    );
+    // One frame period. A streamed display has no measured panel latency to
+    // put here. ALVR compensates streaming latency in its own tracking path,
+    // so link latency deliberately is not folded in.
+    vr::VRProperties()->SetFloatProperty(
+        this->prop_container,
+        vr::Prop_SecondsFromVsyncToPhotons_Float,
+        1.0f / static_cast<float>(Settings_Instance()->m_refreshRate)
+    );
+#endif
 
     vr::VRDriverInput()->UpdateBooleanComponent(m_proximity, true, 0.0);
 
@@ -248,14 +245,12 @@ void Hmd::StartStreaming() {
         m_encoder->Start();
 
         m_directModeComponent->SetEncoder(m_encoder);
+        m_encoder->OnStreamStart();
 
 #elif __APPLE__
         m_encoder = std::make_shared<CEncoder>();
-#else
-        m_encoder = std::make_shared<CEncoder>(m_poseHistory);
-        m_encoder->Start();
-#endif
         m_encoder->OnStreamStart();
+#endif
     }
 
     m_streamComponentsInitialized = true;
@@ -270,8 +265,8 @@ void Hmd::StopStreaming() {
 void Hmd::SetViewParams(const FfiViewParams params[2]) {
     Debug("Hmd::SetViewParams");
 
-    this->view_params[0] = params[0];
-    this->view_params[1] = params[1];
+    this->m_viewParams[0] = params[0];
+    this->m_viewParams[1] = params[1];
 
     // The OpenXR spec defines the HMD position as the midpoint
     // between the eyes, so conversion to this is handled by the
@@ -287,6 +282,13 @@ void Hmd::SetViewParams(const FfiViewParams params[2]) {
 #ifdef _WIN32
     if (m_encoder) {
         m_encoder->SetViewParams(left_proj, left_transform, right_proj, right_transform);
+    }
+#elif !defined(__APPLE__)
+    // The direct mode component needs the FOV to build the reprojection. This
+    // is the only path that delivers it, and without it the warp stays off
+    // silently rather than failing.
+    if (m_directModeComponent) {
+        m_directModeComponent->SetViewParams(params);
     }
 #endif
 
@@ -305,27 +307,21 @@ void Hmd::GetWindowBounds(int32_t* pnX, int32_t* pnY, uint32_t* pnWidth, uint32_
         "Hmd::GetWindowBounds %dx%d - %dx%d\n",
         0,
         0,
-        Settings::Instance().m_renderWidth,
-        Settings::Instance().m_renderHeight
+        Settings_Instance()->m_renderWidth,
+        Settings_Instance()->m_renderHeight
     );
 
     *pnX = 0;
     *pnY = 0;
-    *pnWidth = Settings::Instance().m_renderWidth;
-    *pnHeight = Settings::Instance().m_renderHeight;
+    *pnWidth = Settings_Instance()->m_renderWidth;
+    *pnHeight = Settings_Instance()->m_renderHeight;
 }
 
-bool Hmd::IsDisplayRealDisplay() {
-#ifdef _WIN32
-    return false;
-#else
-    return true;
-#endif
-}
+bool Hmd::IsDisplayRealDisplay() { return false; }
 
 void Hmd::GetRecommendedRenderTargetSize(uint32_t* pnWidth, uint32_t* pnHeight) {
-    *pnWidth = Settings::Instance().m_recommendedTargetWidth / 2;
-    *pnHeight = Settings::Instance().m_recommendedTargetHeight;
+    *pnWidth = Settings_Instance()->m_recommendedTargetWidth / 2;
+    *pnHeight = Settings_Instance()->m_recommendedTargetHeight;
     Debug("Hmd::GetRecommendedRenderTargetSize %dx%d\n", *pnWidth, *pnHeight);
 }
 
@@ -333,20 +329,20 @@ void Hmd::GetEyeOutputViewport(
     vr::EVREye eEye, uint32_t* pnX, uint32_t* pnY, uint32_t* pnWidth, uint32_t* pnHeight
 ) {
     *pnY = 0;
-    *pnWidth = Settings::Instance().m_renderWidth / 2;
-    *pnHeight = Settings::Instance().m_renderHeight;
+    *pnWidth = Settings_Instance()->m_renderWidth / 2;
+    *pnHeight = Settings_Instance()->m_renderHeight;
 
     if (eEye == vr::Eye_Left) {
         *pnX = 0;
     } else {
-        *pnX = Settings::Instance().m_renderWidth / 2;
+        *pnX = Settings_Instance()->m_renderWidth / 2;
     }
 
     Debug("Hmd::GetEyeOutputViewport Eye=%d %dx%d %dx%d\n", eEye, *pnX, *pnY, *pnWidth, *pnHeight);
 }
 
 void Hmd::GetProjectionRaw(vr::EVREye eye, float* left, float* right, float* top, float* bottom) {
-    auto proj = fov_to_tangents(this->view_params[eye].fov);
+    auto proj = fov_to_tangents(this->m_viewParams[eye].fov);
     *left = proj.vTopLeft.v[0];
     *right = proj.vBottomRight.v[0];
     *top = proj.vTopLeft.v[1];
@@ -357,4 +353,12 @@ void Hmd::GetProjectionRaw(vr::EVREye eye, float* left, float* right, float* top
 
 vr::DistortionCoordinates_t Hmd::ComputeDistortion(vr::EVREye, float u, float v) {
     return { { u, v }, { u, v }, { u, v } };
+}
+
+bool Hmd::ComputeInverseDistortion(
+    vr::HmdVector2_t* pResult, vr::EVREye, uint32_t, float fU, float fV
+) {
+    pResult->v[0] = fU;
+    pResult->v[1] = fV;
+    return true;
 }

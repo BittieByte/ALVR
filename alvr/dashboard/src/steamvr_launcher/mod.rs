@@ -25,6 +25,20 @@ use std::{
 use sysinfo::{ProcessesToUpdate, System};
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+
+// Dropping a Child does not reap it, and a zombie's pid still passes
+// kill(pid, 0), which vrmonitor's single-instance check runs on the last holder
+// of its semaphore. An unreaped child blocks every later launch until this
+// process exits.
+pub(super) fn spawn_and_reap(command: &mut Command) -> Result<()> {
+    let mut child = command.spawn()?;
+
+    thread::spawn(move || {
+        child.wait().ok();
+    });
+
+    Ok(())
+}
 const DRIVER_KEY: &str = "driver_alvr_server";
 const BLOCKED_KEY: &str = "blocked_by_safe_mode";
 
@@ -122,7 +136,12 @@ impl Launcher {
         }
 
         #[cfg(target_os = "linux")]
-        linux_steamvr::linux_hardware_checks();
+        {
+            if let Err(e) = linux_steamvr::maybe_unwrap_vrcompositor_launcher() {
+                error!("Could not remove a leftover vrcompositor wrapper: {e}");
+            }
+            linux_steamvr::linux_hardware_checks();
+        }
 
         let alvr_driver_dir = crate::get_filesystem_layout().openvr_driver_root_dir;
 
@@ -142,15 +161,6 @@ impl Launcher {
             warn!("Failed to unblock ALVR driver: {:?}", err);
         }
 
-        #[cfg(target_os = "linux")]
-        {
-            let vrcompositor_wrap_result = linux_steamvr::maybe_wrap_vrcompositor_launcher();
-            alvr_common::show_err(linux_steamvr::maybe_wrap_vrcompositor_launcher());
-            if vrcompositor_wrap_result.is_err() {
-                return;
-            }
-        }
-
         if is_steamvr_running() {
             return;
         }
@@ -168,7 +178,7 @@ impl Launcher {
             if start_script.exists() {
                 debug!("Running VR server start script: {}", start_script.display());
 
-                if let Err(e) = Command::new(&start_script).spawn() {
+                if let Err(e) = spawn_and_reap(&mut Command::new(&start_script)) {
                     error!("Failed to run VR server start script: {e}");
                 }
             } else if let Ok(steamvr_bin_dir) =
@@ -182,7 +192,7 @@ impl Launcher {
 
                 debug!("Launching SteamVR from path: {}", steamvr_path.display());
 
-                if let Err(e) = Command::new(&steamvr_path).spawn() {
+                if let Err(e) = spawn_and_reap(&mut Command::new(&steamvr_path)) {
                     error!(
                         "Failed to run SteamVR from automatically detected path {} with error: {e}",
                         steamvr_path.display()

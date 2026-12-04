@@ -42,7 +42,7 @@ pub enum FrameSize {
 }
 
 #[repr(u32)]
-#[derive(SettingsSchema, Serialize, Deserialize, Clone, PartialEq)]
+#[derive(SettingsSchema, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum EncoderQualityPreset {
     Quality = 0,
     Balanced = 1,
@@ -50,7 +50,7 @@ pub enum EncoderQualityPreset {
 }
 
 #[repr(u32)]
-#[derive(SettingsSchema, Serialize, Deserialize, Clone, PartialEq)]
+#[derive(SettingsSchema, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum EncoderQualityPresetNvidia {
     P1 = 1,
     P2 = 2,
@@ -62,7 +62,7 @@ pub enum EncoderQualityPresetNvidia {
 }
 
 #[repr(u32)]
-#[derive(SettingsSchema, Serialize, Deserialize, Clone, PartialEq)]
+#[derive(SettingsSchema, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum NvencTuningPreset {
     HighQuality = 1,
     LowLatency = 2,
@@ -71,7 +71,7 @@ pub enum NvencTuningPreset {
 }
 
 #[repr(u32)]
-#[derive(SettingsSchema, Serialize, Deserialize, Clone, PartialEq)]
+#[derive(SettingsSchema, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum NvencMultiPass {
     Disabled = 0,
     #[schema(strings(display_name = "1/4 resolution"))]
@@ -80,7 +80,7 @@ pub enum NvencMultiPass {
 }
 
 #[repr(u32)]
-#[derive(SettingsSchema, Serialize, Deserialize, Clone, PartialEq)]
+#[derive(SettingsSchema, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum NvencAdaptiveQuantizationMode {
     Disabled = 0,
     Spatial = 1,
@@ -88,7 +88,7 @@ pub enum NvencAdaptiveQuantizationMode {
 }
 
 #[repr(u8)]
-#[derive(SettingsSchema, Serialize, Deserialize, Clone, PartialEq)]
+#[derive(SettingsSchema, Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[schema(gui = "button_group")]
 pub enum RateControlMode {
     #[schema(strings(display_name = "CBR"))]
@@ -98,7 +98,7 @@ pub enum RateControlMode {
 }
 
 #[repr(u8)]
-#[derive(SettingsSchema, Serialize, Deserialize, Clone, PartialEq)]
+#[derive(SettingsSchema, Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[schema(gui = "button_group")]
 pub enum EntropyCoding {
     #[schema(strings(display_name = "CAVLC"))]
@@ -460,35 +460,26 @@ pub struct FoveatedEncodingConfig {
     #[schema(strings(help = "Force enable on smartphone clients"))]
     pub force_enable: bool,
 
-    #[schema(strings(display_name = "Center region width"))]
+    #[schema(strings(
+        display_name = "Center region size",
+        help = "Width and height, in X/Y order"
+    ))]
     #[schema(gui(slider(min = 0.0, max = 1.0, step = 0.01)))]
     #[schema(flag = "steamvr-restart")]
-    pub center_size_x: f32,
+    pub center_size: [f32; 2],
 
-    #[schema(strings(display_name = "Center region height"))]
-    #[schema(gui(slider(min = 0.0, max = 1.0, step = 0.01)))]
-    #[schema(flag = "steamvr-restart")]
-    pub center_size_y: f32,
-
-    #[schema(strings(display_name = "Center shift X"))]
+    #[schema(strings(
+        display_name = "Center shift",
+        help = "Horizontal and vertical shift, in X/Y order. Used for fixed foveated encoding and when eye tracking is unavailable. Eye-tracking centers replace this shift rather than adding to it."
+    ))]
     #[schema(gui(slider(min = -1.0, max = 1.0, step = 0.01)))]
     #[schema(flag = "steamvr-restart")]
-    pub center_shift_x: f32,
+    pub center_shift: [f32; 2],
 
-    #[schema(strings(display_name = "Center shift Y"))]
-    #[schema(gui(slider(min = -1.0, max = 1.0, step = 0.01)))]
-    #[schema(flag = "steamvr-restart")]
-    pub center_shift_y: f32,
-
-    #[schema(strings(display_name = "Horizontal edge ratio"))]
+    #[schema(strings(help = "Horizontal and vertical compression ratios, in X/Y order"))]
     #[schema(gui(slider(min = 1.0, max = 10.0, step = 1.0)))]
     #[schema(flag = "steamvr-restart")]
-    pub edge_ratio_x: f32,
-
-    #[schema(strings(display_name = "Vertical edge ratio"))]
-    #[schema(gui(slider(min = 1.0, max = 10.0, step = 1.0)))]
-    #[schema(flag = "steamvr-restart")]
-    pub edge_ratio_y: f32,
+    pub edge_ratio: [f32; 2],
 }
 
 #[repr(C)]
@@ -704,7 +695,8 @@ pub struct VideoConfig {
 
     #[schema(strings(
         notice = r"Disabling foveated encoding may result in significantly higher encode/decode times and stuttering, or even crashing.
-If you want to reduce the amount of pixelation on the edges, increase the center region width and height"
+If you want to reduce the amount of pixelation on the edges, increase the center region width and height.
+For eye-tracked foveation, enable Headset > Face tracking > Sink > Eye-tracked foveated encoding."
     ))]
     #[schema(flag = "steamvr-restart")]
     pub foveated_encoding: Switch<FoveatedEncodingConfig>,
@@ -915,7 +907,7 @@ pub enum FaceTrackingSourcesConfig {
 }
 
 #[derive(SettingsSchema, Serialize, Deserialize, Clone)]
-pub enum FaceTrackingSinkConfig {
+pub enum FaceTrackingSocialPresenceSinkConfig {
     #[schema(strings(display_name = "VRChat Eye OSC"))]
     VrchatEyeOsc { port: u16 },
     #[schema(strings(display_name = "VRCFaceTracking"))]
@@ -923,9 +915,31 @@ pub enum FaceTrackingSinkConfig {
 }
 
 #[derive(SettingsSchema, Serialize, Deserialize, Clone)]
+pub struct FaceTrackingSinkConfig {
+    #[schema(strings(help = "Forward eye and face tracking to another application"))]
+    pub social_presence: Switch<FaceTrackingSocialPresenceSinkConfig>,
+    #[schema(strings(
+        display_name = "Eye-tracked foveated encoding",
+        help = "Use the selected eye tracking input to move the foveation center. Requires Video > Foveated encoding to be enabled. Turn this off to keep fixed foveated encoding."
+    ))]
+    #[schema(flag = "steamvr-restart")]
+    pub eye_tracked_foveated_encoding: bool,
+}
+
+#[derive(SettingsSchema, Serialize, Deserialize, Clone)]
+pub struct OscPort {
+    pub port: u16,
+}
+
+#[derive(SettingsSchema, Serialize, Deserialize, Clone)]
 #[schema(collapsible)]
 pub struct FaceTrackingConfig {
     pub sources: FaceTrackingSourcesConfig,
+    #[schema(strings(
+        display_name = "Eye tracking OSC override",
+        help = "Use external combined gaze received over OSC/UDP on localhost instead of headset eye directions. This input is shared by foveated encoding and social output. Turn this off to use headset eye tracking."
+    ))]
+    pub eye_tracking_osc_override: Switch<OscPort>,
     pub sink: FaceTrackingSinkConfig,
 }
 
@@ -1250,21 +1264,18 @@ Currently this cannot be reliably estimated automatically. The correct value sho
     pub button_mapping_config: AutomaticButtonMappingConfig,
 }
 
-#[derive(SettingsSchema, Serialize, Deserialize, Clone, Copy)]
-pub enum PositionRecenteringMode {
-    Disabled,
+#[derive(SettingsSchema, Serialize, Deserialize, Clone)]
+pub enum RecenteringMode {
+    Stage,
     LocalFloor,
     Local {
         #[schema(gui(slider(min = 0.0, max = 3.0)), suffix = "m")]
         view_height: f32,
     },
-}
-
-#[derive(SettingsSchema, Serialize, Deserialize, Clone, Copy)]
-pub enum RotationRecenteringMode {
-    Disabled,
-    Yaw,
-    Tilted,
+    Tilted {
+        #[schema(gui(slider(min = 0.0, max = 3.0)), suffix = "m")]
+        view_height: f32,
+    },
 }
 
 #[derive(SettingsSchema, Serialize, Deserialize, Clone, Copy)]
@@ -1283,20 +1294,13 @@ This will be configurable in the future."
 #[derive(SettingsSchema, Serialize, Deserialize, Clone)]
 pub struct HeadsetConfig {
     #[schema(strings(
-        help = r#"Disabled: the playspace origin is determined by the room-scale guardian setup.
-Local floor: the origin is on the floor and resets when long pressing the oculus button.
-Local: the origin resets when long pressing the oculus button, and is calculated as an offset from the current head position."#
+        help = r"Stage: the playspace origin is determined by the room-scale guardian setup.
+Local floor: the origin is on the floor and resets when long pressing the recentering button.
+Local: the origin resets when long pressing the recentering button, and is calculated as an offset from the current head position.
+Tilted: the world gets tilted when long pressing the recentering button. This is useful for using VR while laying down."
     ))]
     #[schema(flag = "real-time")]
-    pub position_recentering_mode: PositionRecenteringMode,
-
-    #[schema(strings(
-        help = r#"Disabled: the playspace orientation is determined by the room-scale guardian setup.
-Yaw: the forward direction is reset when long pressing the oculus button.
-Tilted: the world gets tilted when long pressing the oculus button. This is useful for using VR while laying down."#
-    ))]
-    #[schema(flag = "real-time")]
-    pub rotation_recentering_mode: RotationRecenteringMode,
+    pub recentering_mode: RecenteringMode,
 
     #[schema(flag = "steamvr-restart")]
     pub controllers: Switch<ControllersConfig>,
@@ -1442,6 +1446,15 @@ TCP: Slower than UDP, but more stable. Pick this if you experience video or audi
     ))]
     pub allow_untrusted_http: bool,
 
+    #[schema(flag = "steamvr-restart")]
+    #[schema(strings(
+        display_name = "Allow remote dashboard access",
+        help = "Serve the dashboard on all network interfaces instead of localhost only. \
+                Anyone who can reach this machine can then control ALVR, as the web server \
+                has no authentication."
+    ))]
+    pub allow_remote_dashboard: bool,
+
     #[schema(strings(
         help = r#"If the client, server or the network discarded one packet, discard packets until a IDR packet is found."#
     ))]
@@ -1575,23 +1588,6 @@ pub struct CaptureConfig {
     pub startup_video_recording: bool,
 
     pub rolling_video_files: Switch<RollingVideoFilesConfig>,
-
-    #[schema(flag = "steamvr-restart")]
-    pub capture_frame_dir: String,
-}
-
-#[derive(SettingsSchema, Serialize, Deserialize, Clone)]
-pub struct Patches {
-    #[schema(strings(
-        help = "Async Compute is currently broken in SteamVR, keep disabled. ONLY FOR TESTING."
-    ))]
-    #[schema(flag = "steamvr-restart")]
-    pub linux_async_compute: bool,
-    #[schema(strings(
-        help = "Async reprojection only works if you can always hit at least half of your refresh rate.",
-    ))]
-    #[schema(flag = "steamvr-restart")]
-    pub linux_async_reprojection: bool,
 }
 
 #[derive(SettingsSchema, Serialize, Deserialize, Clone)]
@@ -1605,8 +1601,6 @@ pub struct ExtraConfig {
     pub steamvr_launcher: SteamvrLauncher,
     pub capture: CaptureConfig,
     pub logging: LoggingConfig,
-    #[cfg_attr(not(target_os = "linux"), schema(flag = "hidden"))]
-    pub patches: Patches,
 
     #[schema(
         strings(help = "Linear and angular velocity multiplier for debug purposes.
@@ -1879,12 +1873,18 @@ pub fn session_settings_default() -> SettingsDefault {
                 content: FoveatedEncodingConfigDefault {
                     gui_collapsed: true,
                     force_enable: false,
-                    center_size_x: 0.45,
-                    center_size_y: 0.4,
-                    center_shift_x: 0.4,
-                    center_shift_y: 0.1,
-                    edge_ratio_x: 4.,
-                    edge_ratio_y: 5.,
+                    center_size: ArrayDefault {
+                        gui_collapsed: false,
+                        content: [0.45, 0.4],
+                    },
+                    center_shift: ArrayDefault {
+                        gui_collapsed: false,
+                        content: [0.4, 0.1],
+                    },
+                    edge_ratio: ArrayDefault {
+                        gui_collapsed: false,
+                        content: [4., 5.],
+                    },
                 },
             },
             clientside_foveation: SwitchDefault {
@@ -1985,9 +1985,23 @@ pub fn session_settings_default() -> SettingsDefault {
                     sources: FaceTrackingSourcesConfigDefault {
                         variant: FaceTrackingSourcesConfigDefaultVariant::PreferFullFaceTracking,
                     },
+                    eye_tracking_osc_override: SwitchDefault {
+                        enabled: false,
+                        content: OscPortDefault { port: 9945 },
+                    },
                     sink: FaceTrackingSinkConfigDefault {
-                        VrchatEyeOsc: FaceTrackingSinkConfigVrchatEyeOscDefault { port: 9000 },
-                        variant: FaceTrackingSinkConfigDefaultVariant::VrchatEyeOsc,
+                        social_presence: SwitchDefault {
+                            enabled: true,
+                            content: FaceTrackingSocialPresenceSinkConfigDefault {
+                                VrchatEyeOsc:
+                                    FaceTrackingSocialPresenceSinkConfigVrchatEyeOscDefault {
+                                        port: 9000,
+                                    },
+                                variant:
+                                    FaceTrackingSocialPresenceSinkConfigDefaultVariant::VrchatEyeOsc,
+                            },
+                        },
+                        eye_tracked_foveated_encoding: false,
                     },
                 },
             },
@@ -2147,12 +2161,10 @@ pub fn session_settings_default() -> SettingsDefault {
                     },
                 },
             },
-            position_recentering_mode: PositionRecenteringModeDefault {
-                Local: PositionRecenteringModeLocalDefault { view_height: 1.5 },
-                variant: PositionRecenteringModeDefaultVariant::LocalFloor,
-            },
-            rotation_recentering_mode: RotationRecenteringModeDefault {
-                variant: RotationRecenteringModeDefaultVariant::Yaw,
+            recentering_mode: RecenteringModeDefault {
+                Local: RecenteringModeLocalDefault { view_height: 1.5 },
+                Tilted: RecenteringModeTiltedDefault { view_height: 1.5 },
+                variant: RecenteringModeDefaultVariant::LocalFloor,
             },
             max_prediction_ms: 100,
         },
@@ -2202,6 +2214,7 @@ pub fn session_settings_default() -> SettingsDefault {
             enable_on_connect_script: false,
             enable_on_disconnect_script: false,
             allow_untrusted_http: false,
+            allow_remote_dashboard: false,
             packet_size: 1400,
             statistics_history_size: 256,
         },
@@ -2255,15 +2268,6 @@ pub fn session_settings_default() -> SettingsDefault {
                     enabled: false,
                     content: RollingVideoFilesConfigDefault { duration_s: 5 },
                 },
-                capture_frame_dir: if !cfg!(target_os = "linux") {
-                    "/tmp".into()
-                } else {
-                    "".into()
-                },
-            },
-            patches: PatchesDefault {
-                linux_async_compute: false,
-                linux_async_reprojection: false,
             },
             velocities_multiplier: 1.0,
             open_setup_wizard: alvr_common::is_stable() || alvr_common::is_nightly(),

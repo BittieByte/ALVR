@@ -10,14 +10,17 @@ env:
 
 jobs:
   check-windows:
+    if: github.event.sender.login != 'pre-commit-ci-lite[bot]'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: true
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+
       - uses: Swatinem/rust-cache@v2
 
       - name: Prepare deps
@@ -28,11 +31,13 @@ jobs:
       - run: cargo xtask clippy --ci
 
   check-linux:
-    runs-on: ubuntu-latest
+    if: github.event.sender.login != 'pre-commit-ci-lite[bot]'
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: true
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -46,19 +51,22 @@ jobs:
       - name: Prepare deps
         env:
           RUST_BACKTRACE: 1
-        run:  cargo xtask prepare-deps --platform linux --no-nvidia
+        run: cargo xtask prepare-deps --platform linux --no-nvidia
 
       - run: cargo xtask clippy --ci
 
   check-macos:
-    runs-on: macos-latest
+    if: github.event.sender.login != 'pre-commit-ci-lite[bot]'
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: true
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+
       - uses: Swatinem/rust-cache@v2
 
       # This step currently does nothing on macos, but might in the future
@@ -66,23 +74,29 @@ jobs:
 
       - run: cargo clippy
 
-  build-android:
+  check-android:
+    if: github.event.sender.login != 'pre-commit-ci-lite[bot]'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: true
+
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
+
+      - run: rustup target add aarch64-linux-android
+
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-java@v2
+
+      - uses: actions/setup-java@v5
         with:
-          distribution: 'temurin'
-          java-version: '17'
-      - uses: android-actions/setup-android@v3
+          distribution: "temurin"
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v4
         with:
-          packages: 'platforms;android-32'
+          packages: "platforms;android-32"
+
       - uses: nttld/setup-ndk@v1
         id: setup-ndk
         with:
@@ -101,23 +115,59 @@ jobs:
         run: cargo xtask build-client
 
   tests:
+    if: github.event.sender.login != 'pre-commit-ci-lite[bot]'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: true
       - uses: dtolnay/rust-toolchain@stable
+
       - uses: Swatinem/rust-cache@v2
 
       - name: Run tests
         run: cargo test -p alvr_session
 
-  check-format:
+  check-licenses:
+    if: github.event.sender.login != 'pre-commit-ci-lite[bot]'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - run: cargo xtask check-licenses
+
+  # Formatting fixes are pushed by pre-commit.ci lite only if all other jobs passed. This way the
+  # jobs can be skipped on the commit pushed by pre-commit.ci lite without hiding failures
+  autofix:
+    needs:
+      [
+        check-windows,
+        check-linux,
+        check-macos,
+        check-android,
+        tests,
+        check-licenses,
+      ]
+    # Run even if some jobs failed, so that formatting issues are still reported
+    if: ${{ !cancelled() && github.event.sender.login != 'pre-commit-ci-lite[bot]' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
 
-      - run: cargo xtask check-format
+      - run: cargo xtask format
+
+      - name: Fail if formatting fixes are needed
+        run: git diff --stat --exit-code
+
+      - uses: pre-commit-ci/lite-action@v1.2.0
+        if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        with:
+          msg: "style: apply automatic formatting fixes"
