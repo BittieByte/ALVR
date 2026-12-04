@@ -71,7 +71,7 @@ pub fn contruct_openvr_config(session: &SessionConfig) -> OpenvrConfig {
     let mut controller_is_tracker = false;
     let mut controller_profile = 0;
     let mut use_separate_hand_trackers = false;
-    let controllers_enabled = if let Switch::Enabled(config) = settings.headset.controllers {
+    let controllers_enabled = if let Switch::Enabled(ref config) = settings.headset.controllers {
         controller_is_tracker =
             matches!(config.emulation_mode, ControllersEmulationMode::ViveTracker);
         // These numbers don't mean anything, they're just for triggering SteamVR resets.
@@ -94,6 +94,12 @@ pub fn contruct_openvr_config(session: &SessionConfig) -> OpenvrConfig {
             .is_some_and(|c| c.steamvr_input_2_0);
 
         true
+    } else {
+        false
+    };
+
+    let maintain_position_on_tracking_loss = if let Switch::Enabled(config) = &settings.headset.controllers {
+        config.maintain_position_on_tracking_loss
     } else {
         false
     };
@@ -190,6 +196,7 @@ pub fn contruct_openvr_config(session: &SessionConfig) -> OpenvrConfig {
         sw_thread_count: settings.video.encoder_config.software.thread_count,
         controllers_enabled,
         controller_is_tracker,
+        maintain_position_on_tracking_loss,
         body_tracking_vive_enabled,
         body_tracking_has_legs,
         enable_foveated_encoding,

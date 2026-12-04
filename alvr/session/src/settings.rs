@@ -1256,6 +1256,12 @@ Currently this cannot be reliably estimated automatically. The correct value sho
     pub button_mappings: Option<Vec<(String, Vec<ButtonBindingTarget>)>>,
 
     pub button_mapping_config: AutomaticButtonMappingConfig,
+
+    #[schema(strings(
+        display_name = "Maintain pose on tracking loss",
+        help = "When tracking is lost or reports an invalid position, controllers and hands stay where they last were instead of disappearing or jumping. Controller buttons and fingers keep working. Hand-tracking fingers freeze with the hand while tracking is invalid and resume as soon as it is valid again."
+    ))]
+    pub maintain_position_on_tracking_loss: bool,
 }
 
 #[derive(SettingsSchema, Serialize, Deserialize, Clone, Copy)]
@@ -2076,6 +2082,7 @@ pub fn session_settings_default() -> SettingsDefault {
                             min_duration_s: 0.01,
                         },
                     },
+                    maintain_position_on_tracking_loss: false,
                 },
             },
             position_recentering_mode: PositionRecenteringModeDefault {

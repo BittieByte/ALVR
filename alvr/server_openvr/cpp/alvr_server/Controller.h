@@ -25,6 +25,13 @@ private:
 
     uint64_t m_poseTargetTimestampNs;
 
+    // Maintain-pose-on-tracking-loss support (see Settings::m_maintainPositionOnTrackingLoss).
+    // True while the last submitted pose was a re-submission of an older one.
+    bool m_poseHeld = false;
+    bool CanHoldPose() const;
+    void HoldPose(float predictionS);
+    void SubmitUntrackedPose(float predictionS);
+
     // These variables are used for controller hand animation
     // todo: move to rust
     float m_thumbTouchAnimationProgress = 0;

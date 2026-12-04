@@ -5,8 +5,45 @@
 #include "Utils.h"
 #include "include/openvr_math.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string_view>
+
+namespace {
+// Positions reported when a controller/hand is asleep or not actually tracked: non-finite values,
+// exactly the tracking origin, or something absurdly far away.
+bool IsValidPosition(const float p[3]) {
+    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) {
+        return false;
+    }
+
+    const float originThreshold = 0.001f; // 1 mm
+    if (std::abs(p[0]) < originThreshold && std::abs(p[1]) < originThreshold
+        && std::abs(p[2]) < originThreshold) {
+        return false;
+    }
+
+    const float maxDistance = 100.f; // meters
+    return p[0] * p[0] + p[1] * p[1] + p[2] * p[2] <= maxDistance * maxDistance;
+}
+
+bool IsValidRotation(const FfiQuat& q) {
+    if (!std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w)) {
+        return false;
+    }
+
+    return q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w > 0.0001f;
+}
+
+bool IsValidControllerMotion(const FfiDeviceMotion& m) {
+    return IsValidPosition(m.position) && IsValidRotation(m.orientation);
+}
+
+// Joint 0 is the wrist, it is what drives the hand's 6DOF pose.
+bool IsValidHandRoot(const FfiHandSkeleton& s) {
+    return IsValidPosition(s.jointPositions[0]) && IsValidRotation(s.jointRotations[0]);
+}
+} // namespace
 
 Controller::Controller(uint64_t deviceID, vr::EVRSkeletalTrackingLevel skeletonLevel)
     : TrackedDevice(
@@ -172,6 +209,49 @@ void Controller::SetButton(uint64_t id, FfiButtonValue value) {
     }
 }
 
+bool Controller::CanHoldPose() const {
+    return this->last_pose.poseIsValid && this->last_pose.deviceIsConnected;
+}
+
+// Re-submit the last pose we sent, with no motion, so SteamVR keeps the device exactly where it
+// was and keeps it connected.
+void Controller::HoldPose(float predictionS) {
+    auto pose = this->last_pose;
+
+    pose.poseIsValid = true;
+    pose.deviceIsConnected = true;
+    pose.result = vr::TrackingResult_Running_OK;
+
+    for (int i = 0; i < 3; i++) {
+        pose.vecVelocity[i] = 0.0;
+        pose.vecAngularVelocity[i] = 0.0;
+    }
+
+    pose.poseTimeOffset = predictionS;
+
+    m_poseHeld = true;
+    this->submit_pose(pose);
+}
+
+// Invalid data and nothing to hold yet (e.g. a controller that has never been tracked): keep the
+// device present but not tracking, instead of letting it appear at the origin.
+void Controller::SubmitUntrackedPose(float predictionS) {
+    auto pose = vr::DriverPose_t {};
+
+    pose.poseIsValid = false;
+    pose.deviceIsConnected = true;
+    pose.result = vr::TrackingResult_Running_OutOfRange;
+
+    pose.qDriverFromHeadRotation = HmdQuaternion_Init(1, 0, 0, 0);
+    pose.qWorldFromDriverRotation = HmdQuaternion_Init(1, 0, 0, 0);
+    pose.qRotation = HmdQuaternion_Init(1, 0, 0, 0);
+
+    pose.poseTimeOffset = predictionS;
+
+    m_poseHeld = false;
+    this->submit_pose(pose);
+}
+
 bool Controller::OnPoseUpdate(uint64_t targetTimestampNs, float predictionS, FfiHandData handData) {
     if (this->object_id == vr::k_unTrackedDeviceIndexInvalid) {
         return false;
@@ -197,77 +277,122 @@ bool Controller::OnPoseUpdate(uint64_t targetTimestampNs, float predictionS, Ffi
         handData.handSkeleton != nullptr
     );
 
-    auto vr_driver_input = vr::VRDriverInput();
+    const bool maintainPose = Settings::Instance().m_maintainPositionOnTrackingLoss;
 
-    auto pose = vr::DriverPose_t {};
-    pose.poseIsValid = enabled;
-    pose.deviceIsConnected = enabled;
-    pose.result = enabled ? vr::TrackingResult_Running_OK : vr::TrackingResult_Uninitialized;
-
-    pose.qDriverFromHeadRotation = HmdQuaternion_Init(1, 0, 0, 0);
-    pose.qWorldFromDriverRotation = HmdQuaternion_Init(1, 0, 0, 0);
-
-    if (controllerMotion != nullptr) {
-        auto m = controllerMotion;
-
-        pose.qRotation = HmdQuaternion_Init(
-            m->orientation.w, m->orientation.x, m->orientation.y, m->orientation.z
-        );
-
-        pose.vecPosition[0] = m->position[0];
-        pose.vecPosition[1] = m->position[1];
-        pose.vecPosition[2] = m->position[2];
-
-        pose.vecVelocity[0] = m->linearVelocity[0];
-        pose.vecVelocity[1] = m->linearVelocity[1];
-        pose.vecVelocity[2] = m->linearVelocity[2];
-
-        pose.vecAngularVelocity[0] = m->angularVelocity[0];
-        pose.vecAngularVelocity[1] = m->angularVelocity[1];
-        pose.vecAngularVelocity[2] = m->angularVelocity[2];
-    } else if (handSkeleton != nullptr) {
-        auto r = handSkeleton->jointRotations[0];
-        pose.qRotation = HmdQuaternion_Init(r.w, r.x, r.y, r.z);
-
-        auto p = handSkeleton->jointPositions[0];
-        pose.vecPosition[0] = p[0];
-        pose.vecPosition[1] = p[1];
-        pose.vecPosition[2] = p[2];
-
-        // If possible, use the last stored m_pose and timestamp
-        // to calculate the velocities of the current pose.
-        double linearVelocity[3] = { 0.0, 0.0, 0.0 };
-        vr::HmdVector3d_t angularVelocity = { 0.0, 0.0, 0.0 };
-
-        if (handData.predictHandSkeleton && this->last_pose.poseIsValid) {
-            double dt = ((double)targetTimestampNs - (double)m_poseTargetTimestampNs) / NS_PER_S;
-
-            if (dt > 0.0) {
-                linearVelocity[0] = (pose.vecPosition[0] - this->last_pose.vecPosition[0]) / dt;
-                linearVelocity[1] = (pose.vecPosition[1] - this->last_pose.vecPosition[1]) / dt;
-                linearVelocity[2] = (pose.vecPosition[2] - this->last_pose.vecPosition[2]) / dt;
-                angularVelocity
-                    = AngularVelocityBetweenQuats(this->last_pose.qRotation, pose.qRotation, dt);
-            }
-        }
-
-        pose.vecVelocity[0] = linearVelocity[0];
-        pose.vecVelocity[1] = linearVelocity[1];
-        pose.vecVelocity[2] = linearVelocity[2];
-
-        pose.vecAngularVelocity[0] = angularVelocity.v[0];
-        pose.vecAngularVelocity[1] = angularVelocity.v[1];
-        pose.vecAngularVelocity[2] = angularVelocity.v[2];
+    // Case 1: no data at all for this hand (e.g. controller asleep or out of view). Keep whatever
+    // this device was last doing. A device that was not connected stays disconnected, and a device
+    // of the other type is switched off in case 3 as soon as data of the active type arrives.
+    if (maintainPose && controllerMotion == nullptr && handSkeleton == nullptr && CanHoldPose()) {
+        HoldPose(predictionS);
+        m_poseTargetTimestampNs = targetTimestampNs;
+        return false;
     }
 
-    pose.poseTimeOffset = predictionS;
+    // Case 2: data for this device, but the position is invalid. Controllers hold their pose; their
+    // buttons and finger animation below still run because they come from the physical controller.
+    // Camera-tracked hands hold both pose and fingers; valid hand data never goes through here, so
+    // finger tracking is untouched while tracking is fine.
+    bool poseValid = true;
+    bool skeletonValid = true;
+    if (enabled) {
+        if (handSkeleton != nullptr) {
+            skeletonValid = IsValidHandRoot(*handSkeleton);
+        }
+        poseValid = controllerMotion != nullptr ? IsValidControllerMotion(*controllerMotion)
+                                                : skeletonValid;
+    }
+    const bool holdPose = maintainPose && enabled && !poseValid;
 
-    this->submit_pose(pose);
+    if (holdPose) {
+        if (CanHoldPose()) {
+            HoldPose(predictionS);
+        } else {
+            SubmitUntrackedPose(predictionS);
+        }
+        m_poseTargetTimestampNs = targetTimestampNs;
+    }
 
-    m_poseTargetTimestampNs = targetTimestampNs;
+    // Case 3 (everything else) is the regular upstream behavior below, including switching off the
+    // device that is not the active one (!enabled with data present).
+
+    auto vr_driver_input = vr::VRDriverInput();
+
+    if (!holdPose) {
+        auto pose = vr::DriverPose_t {};
+        pose.poseIsValid = enabled;
+        pose.deviceIsConnected = enabled;
+        pose.result = enabled ? vr::TrackingResult_Running_OK : vr::TrackingResult_Uninitialized;
+
+        pose.qDriverFromHeadRotation = HmdQuaternion_Init(1, 0, 0, 0);
+        pose.qWorldFromDriverRotation = HmdQuaternion_Init(1, 0, 0, 0);
+
+        if (controllerMotion != nullptr) {
+            auto m = controllerMotion;
+
+            pose.qRotation = HmdQuaternion_Init(
+                m->orientation.w, m->orientation.x, m->orientation.y, m->orientation.z
+            );
+
+            pose.vecPosition[0] = m->position[0];
+            pose.vecPosition[1] = m->position[1];
+            pose.vecPosition[2] = m->position[2];
+
+            pose.vecVelocity[0] = m->linearVelocity[0];
+            pose.vecVelocity[1] = m->linearVelocity[1];
+            pose.vecVelocity[2] = m->linearVelocity[2];
+
+            pose.vecAngularVelocity[0] = m->angularVelocity[0];
+            pose.vecAngularVelocity[1] = m->angularVelocity[1];
+            pose.vecAngularVelocity[2] = m->angularVelocity[2];
+        } else if (handSkeleton != nullptr) {
+            auto r = handSkeleton->jointRotations[0];
+            pose.qRotation = HmdQuaternion_Init(r.w, r.x, r.y, r.z);
+
+            auto p = handSkeleton->jointPositions[0];
+            pose.vecPosition[0] = p[0];
+            pose.vecPosition[1] = p[1];
+            pose.vecPosition[2] = p[2];
+
+            // If possible, use the last stored m_pose and timestamp
+            // to calculate the velocities of the current pose.
+            double linearVelocity[3] = { 0.0, 0.0, 0.0 };
+            vr::HmdVector3d_t angularVelocity = { 0.0, 0.0, 0.0 };
+
+            if (handData.predictHandSkeleton && this->last_pose.poseIsValid && !m_poseHeld) {
+                double dt = ((double)targetTimestampNs - (double)m_poseTargetTimestampNs) / NS_PER_S;
+
+                if (dt > 0.0) {
+                    linearVelocity[0] = (pose.vecPosition[0] - this->last_pose.vecPosition[0]) / dt;
+                    linearVelocity[1] = (pose.vecPosition[1] - this->last_pose.vecPosition[1]) / dt;
+                    linearVelocity[2] = (pose.vecPosition[2] - this->last_pose.vecPosition[2]) / dt;
+                    angularVelocity
+                        = AngularVelocityBetweenQuats(this->last_pose.qRotation, pose.qRotation, dt);
+                }
+            }
+
+            pose.vecVelocity[0] = linearVelocity[0];
+            pose.vecVelocity[1] = linearVelocity[1];
+            pose.vecVelocity[2] = linearVelocity[2];
+
+            pose.vecAngularVelocity[0] = angularVelocity.v[0];
+            pose.vecAngularVelocity[1] = angularVelocity.v[1];
+            pose.vecAngularVelocity[2] = angularVelocity.v[2];
+        }
+
+        pose.poseTimeOffset = predictionS;
+
+        m_poseHeld = false;
+        this->submit_pose(pose);
+
+        m_poseTargetTimestampNs = targetTimestampNs;
+    }
 
     // Early return to skip updating the skeleton
     if (!enabled) {
+        return false;
+    } else if (maintainPose && handSkeleton != nullptr && !skeletonValid) {
+        // Camera-tracked hand with an invalid root: leave the skeleton and finger values as they
+        // were. They resume updating on the first frame with valid data.
         return false;
     } else if (handSkeleton != nullptr) {
         vr::VRBoneTransform_t boneTransform[SKELETON_BONE_COUNT] = {};
