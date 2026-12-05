@@ -351,6 +351,7 @@ pub unsafe extern "C" fn alvr_poll_event(out_event: *mut AlvrEvent, timeout_ns: 
                     *out_event = AlvrEvent::ShutdownPending;
                 }
                 ServerCoreEvent::GameRenderLatencyFeedback(_)
+                | ServerCoreEvent::MaintainPoseConfig { .. }
                 | ServerCoreEvent::SetOpenvrProperty { .. } => {} // implementation not needed
             }
 

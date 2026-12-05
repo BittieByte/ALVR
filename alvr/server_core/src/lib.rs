@@ -94,6 +94,12 @@ pub enum ServerCoreEvent {
     Buttons(Vec<ButtonEntry>), // Note: this is after mapping
     RequestIDR,
     CaptureFrame,
+    // Live value of the "maintain pose on tracking loss" settings. Sent at the start of every
+    // connection and whenever the settings change, so they never need a SteamVR restart.
+    MaintainPoseConfig {
+        controllers: bool,
+        hands: bool,
+    },
     GameRenderLatencyFeedback(Duration), // only used for SteamVR
     ShutdownPending,
     RestartPending,

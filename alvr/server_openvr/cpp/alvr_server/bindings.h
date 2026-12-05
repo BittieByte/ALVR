@@ -157,6 +157,7 @@ extern "C" void SetOpenvrPropByDeviceID(unsigned long long deviceID, FfiOpenvrPr
 extern "C" void RegisterButton(void* instancePtr, unsigned long long buttonID);
 extern "C" void SetViewsConfig(FfiViewsConfig config);
 extern "C" void SetBattery(unsigned long long deviceID, float gauge_value, bool is_plugged);
+extern "C" void SetMaintainPoseConfig(bool controllers, bool hands);
 extern "C" void SetButton(unsigned long long buttonID, FfiButtonValue value);
 
 extern "C" void InitOpenvrClient();

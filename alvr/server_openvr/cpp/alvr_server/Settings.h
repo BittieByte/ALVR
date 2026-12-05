@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ALVR-common/packet_types.h"
+#include <atomic>
 #include <string>
 
 class Settings {
@@ -89,8 +90,9 @@ public:
 
     bool m_enableControllers;
     int m_controllerIsTracker = false;
-    bool m_maintainControllerPoseOnTrackingLoss = false;
-    bool m_maintainHandPoseOnTrackingLoss = false;
+    // Set live through SetMaintainPoseConfig(), not loaded from the session file.
+    std::atomic<bool> m_maintainControllerPoseOnTrackingLoss { false };
+    std::atomic<bool> m_maintainHandPoseOnTrackingLoss { false };
     int m_enableBodyTrackingFakeVive = false;
     int m_bodyTrackingHasLegs = false;
     bool m_useSeparateHandTrackers = false;

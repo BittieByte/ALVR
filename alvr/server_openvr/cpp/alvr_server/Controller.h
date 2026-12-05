@@ -34,6 +34,9 @@ private:
     int m_holdState = 0;
     // True while the last submitted pose was a re-submission of an older one.
     bool m_poseHeld = false;
+    DriveKind m_loggedDataKind = DriveKind_None;
+    uint64_t m_lastDataKindLogNs = 0;
+    void LogDataKind(DriveKind kind, bool valid, uint64_t nowNs);
     bool ShouldMaintain(DriveKind kind) const;
     bool CanHoldPose() const;
     void HoldPose(float predictionS);

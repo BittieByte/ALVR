@@ -486,6 +486,13 @@ void SetViewsConfig(FfiViewsConfig config) {
     }
 }
 
+// Applied live from the dashboard; deliberately not part of Settings::Load().
+void SetMaintainPoseConfig(bool controllers, bool hands) {
+    Settings::Instance().m_maintainControllerPoseOnTrackingLoss = controllers;
+    Settings::Instance().m_maintainHandPoseOnTrackingLoss = hands;
+    Info("Maintain pose on tracking loss: controllers=%d hands=%d\n", controllers, hands);
+}
+
 void SetBattery(unsigned long long deviceID, float gauge_value, bool is_plugged) {
     auto device_it = g_driver_provider.tracked_devices.find(deviceID);
 

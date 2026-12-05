@@ -39,9 +39,27 @@ bool IsValidControllerMotion(const FfiDeviceMotion& m) {
     return IsValidPosition(m.position) && IsValidRotation(m.orientation);
 }
 
-// Joint 0 is the wrist, it is what drives the hand's 6DOF pose.
+// Joint 0 is the wrist, it is what drives the hand's 6DOF pose. The other joints are only checked
+// for corrupt values (non-finite, zero-length rotation, absurd distance), never for where the
+// fingers are, so a normally tracked hand always passes.
 bool IsValidHandRoot(const FfiHandSkeleton& s) {
-    return IsValidPosition(s.jointPositions[0]) && IsValidRotation(s.jointRotations[0]);
+    if (!IsValidPosition(s.jointPositions[0]) || !IsValidRotation(s.jointRotations[0])) {
+        return false;
+    }
+
+    const int openXrJointCount = 26; // the rest are derived bones
+    for (int i = 1; i < openXrJointCount; i++) {
+        const float* p = s.jointPositions[i];
+        if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])
+            || std::abs(p[0]) > 100.f || std::abs(p[1]) > 100.f || std::abs(p[2]) > 100.f) {
+            return false;
+        }
+        if (!IsValidRotation(s.jointRotations[i])) {
+            return false;
+        }
+    }
+
+    return true;
 }
 } // namespace
 
@@ -220,6 +238,30 @@ bool Controller::ShouldMaintain(DriveKind kind) const {
     }
 }
 
+// Shows what the driver is actually being sent for this hand, so a hand that "does not freeze"
+// can be diagnosed from the log: is its input going away, or staying present and valid?
+void Controller::LogDataKind(DriveKind kind, bool valid, uint64_t nowNs) {
+    if (kind == m_loggedDataKind) {
+        return;
+    }
+    // Rate limit so a flickering signal cannot flood the log.
+    if (m_lastDataKindLogNs != 0 && nowNs - m_lastDataKindLogNs < 250 * 1000 * 1000ULL) {
+        return;
+    }
+    m_loggedDataKind = kind;
+    m_lastDataKindLogNs = nowNs;
+
+    const char* what = (device_id == HAND_TRACKER_LEFT_ID || device_id == HAND_TRACKER_RIGHT_ID)
+        ? "hand tracker"
+        : "controller";
+    const char* side = (device_id == HAND_TRACKER_LEFT_ID || device_id == HAND_LEFT_ID) ? "left"
+                                                                                       : "right";
+    const char* input = kind == DriveKind_Controller ? "controller motion"
+        : kind == DriveKind_Hand                     ? "hand skeleton"
+                                                     : "none";
+    Info("%s %s: input is now %s (%s)\n", what, side, input, valid ? "valid" : "invalid");
+}
+
 // Logs only when the state changes, so the log shows when holding starts and stops.
 void Controller::SetHoldState(int newState) {
     if (newState == m_holdState) {
@@ -235,7 +277,7 @@ void Controller::SetHoldState(int newState) {
     const char* kind = m_lastDriveKind == DriveKind_Hand ? "hand" : "controller";
 
     if (newState == 0) {
-        Info("%s %s: tracking resumed\n", what, side);
+        Info("%s %s: tracking resumed (or hold disabled)\n", what, side);
     } else if (newState == 1) {
         Info("%s %s: invalid %s position, holding last pose\n", what, side, kind);
     } else {
@@ -327,6 +369,11 @@ bool Controller::OnPoseUpdate(uint64_t targetTimestampNs, float predictionS, Ffi
         dataValid = IsValidControllerMotion(*controllerMotion);
     } else if (handSkeleton != nullptr) {
         dataValid = skeletonValid;
+    }
+
+    if (Settings::Instance().m_maintainControllerPoseOnTrackingLoss
+        || Settings::Instance().m_maintainHandPoseOnTrackingLoss) {
+        LogDataKind(dataKind, dataValid, targetTimestampNs);
     }
 
     // Case A: this device is the right one for the data, but the position is invalid. A controller

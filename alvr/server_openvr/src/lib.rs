@@ -235,6 +235,9 @@ fn event_loop(events_receiver: mpsc::Receiver<ServerCoreEvent>) {
                         unsafe { SetButton(entry.path_id, value) };
                     }
                 }
+                ServerCoreEvent::MaintainPoseConfig { controllers, hands } => unsafe {
+                    SetMaintainPoseConfig(controllers, hands)
+                },
                 ServerCoreEvent::RequestIDR => unsafe { RequestIDR() },
                 ServerCoreEvent::CaptureFrame => unsafe { CaptureFrame() },
                 ServerCoreEvent::GameRenderLatencyFeedback(game_latency) => {

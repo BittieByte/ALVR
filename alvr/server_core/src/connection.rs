@@ -45,6 +45,19 @@ const HANDSHAKE_ACTION_TIMEOUT: Duration = Duration::from_secs(2);
 pub const STREAMING_RECV_TIMEOUT: Duration = Duration::from_millis(500);
 const REAL_TIME_UPDATE_INTERVAL: Duration = Duration::from_secs(1);
 
+// These two settings are applied live: they are not part of OpenvrConfig (a change there restarts
+// the driver) and reach the driver through ServerCoreEvent::MaintainPoseConfig instead.
+fn maintain_pose_config(settings: &alvr_session::Settings) -> (bool, bool) {
+    if let Switch::Enabled(config) = &settings.headset.controllers {
+        (
+            config.maintain_controller_pose_on_tracking_loss,
+            config.maintain_hand_pose_on_tracking_loss,
+        )
+    } else {
+        (false, false)
+    }
+}
+
 const MAX_UNREAD_PACKETS: usize = 10; // Applies per stream
 
 pub struct VideoPacket {
@@ -97,16 +110,6 @@ pub fn contruct_openvr_config(session: &SessionConfig) -> OpenvrConfig {
     } else {
         false
     };
-
-    let (maintain_controller_pose_on_tracking_loss, maintain_hand_pose_on_tracking_loss) =
-        if let Switch::Enabled(config) = &settings.headset.controllers {
-            (
-                config.maintain_controller_pose_on_tracking_loss,
-                config.maintain_hand_pose_on_tracking_loss,
-            )
-        } else {
-            (false, false)
-        };
 
     let body_tracking_vive_enabled =
         if let Switch::Enabled(config) = &settings.headset.body_tracking {
@@ -200,8 +203,6 @@ pub fn contruct_openvr_config(session: &SessionConfig) -> OpenvrConfig {
         sw_thread_count: settings.video.encoder_config.software.thread_count,
         controllers_enabled,
         controller_is_tracker,
-        maintain_controller_pose_on_tracking_loss,
-        maintain_hand_pose_on_tracking_loss,
         body_tracking_vive_enabled,
         body_tracking_has_legs,
         enable_foveated_encoding,
@@ -1096,16 +1097,32 @@ fn connection_pipeline(
     let control_sender = Arc::new(Mutex::new(control_sender));
 
     let real_time_update_thread = thread::spawn({
+        let ctx = Arc::clone(&ctx);
         let control_sender = Arc::clone(&control_sender);
         let client_hostname = client_hostname.clone();
         move || {
+            let mut last_maintain_pose = None;
+
             while is_streaming(&client_hostname) {
-                let config = {
+                let (config, maintain_pose) = {
                     let session_manager_lock = SESSION_MANAGER.read();
                     let settings = session_manager_lock.settings();
 
-                    RealTimeConfig::from_settings(settings)
+                    (
+                        RealTimeConfig::from_settings(settings),
+                        maintain_pose_config(settings),
+                    )
                 };
+
+                if last_maintain_pose != Some(maintain_pose) {
+                    last_maintain_pose = Some(maintain_pose);
+                    ctx.events_sender
+                        .send(ServerCoreEvent::MaintainPoseConfig {
+                            controllers: maintain_pose.0,
+                            hands: maintain_pose.1,
+                        })
+                        .ok();
+                }
 
                 if let Ok(config) = config.encode() {
                     control_sender.lock().send(&config).ok();
