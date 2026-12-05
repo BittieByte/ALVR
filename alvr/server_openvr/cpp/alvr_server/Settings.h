@@ -89,7 +89,8 @@ public:
 
     bool m_enableControllers;
     int m_controllerIsTracker = false;
-    bool m_maintainPositionOnTrackingLoss = false;
+    bool m_maintainControllerPoseOnTrackingLoss = false;
+    bool m_maintainHandPoseOnTrackingLoss = false;
     int m_enableBodyTrackingFakeVive = false;
     int m_bodyTrackingHasLegs = false;
     bool m_useSeparateHandTrackers = false;

@@ -209,6 +209,40 @@ void Controller::SetButton(uint64_t id, FfiButtonValue value) {
     }
 }
 
+bool Controller::ShouldMaintain(DriveKind kind) const {
+    switch (kind) {
+    case DriveKind_Controller:
+        return Settings::Instance().m_maintainControllerPoseOnTrackingLoss;
+    case DriveKind_Hand:
+        return Settings::Instance().m_maintainHandPoseOnTrackingLoss;
+    default:
+        return false;
+    }
+}
+
+// Logs only when the state changes, so the log shows when holding starts and stops.
+void Controller::SetHoldState(int newState) {
+    if (newState == m_holdState) {
+        return;
+    }
+    m_holdState = newState;
+
+    const char* what = (device_id == HAND_TRACKER_LEFT_ID || device_id == HAND_TRACKER_RIGHT_ID)
+        ? "hand tracker"
+        : "controller";
+    const char* side = (device_id == HAND_TRACKER_LEFT_ID || device_id == HAND_LEFT_ID) ? "left"
+                                                                                       : "right";
+    const char* kind = m_lastDriveKind == DriveKind_Hand ? "hand" : "controller";
+
+    if (newState == 0) {
+        Info("%s %s: tracking resumed\n", what, side);
+    } else if (newState == 1) {
+        Info("%s %s: invalid %s position, holding last pose\n", what, side, kind);
+    } else {
+        Info("%s %s: %s input lost, holding last pose\n", what, side, kind);
+    }
+}
+
 bool Controller::CanHoldPose() const {
     return this->last_pose.poseIsValid && this->last_pose.deviceIsConnected;
 }
@@ -277,43 +311,58 @@ bool Controller::OnPoseUpdate(uint64_t targetTimestampNs, float predictionS, Ffi
         handData.handSkeleton != nullptr
     );
 
-    const bool maintainPose = Settings::Instance().m_maintainPositionOnTrackingLoss;
+    // What kind of input drives this hand this frame. Same precedence as the pose code below.
+    const DriveKind dataKind = controllerMotion != nullptr ? DriveKind_Controller
+        : handSkeleton != nullptr                          ? DriveKind_Hand
+                                                           : DriveKind_None;
 
-    // Case 1: no data at all for this hand (e.g. controller asleep or out of view). Keep whatever
-    // this device was last doing. A device that was not connected stays disconnected, and a device
-    // of the other type is switched off in case 3 as soon as data of the active type arrives.
-    if (maintainPose && controllerMotion == nullptr && handSkeleton == nullptr && CanHoldPose()) {
+    // Validity of the data that is present. Only the root pose is checked: finger data is never
+    // judged, so valid camera hand tracking always reaches the finger code unchanged.
+    bool skeletonValid = true;
+    if (handSkeleton != nullptr) {
+        skeletonValid = IsValidHandRoot(*handSkeleton);
+    }
+    bool dataValid = true;
+    if (controllerMotion != nullptr) {
+        dataValid = IsValidControllerMotion(*controllerMotion);
+    } else if (handSkeleton != nullptr) {
+        dataValid = skeletonValid;
+    }
+
+    // Case A: this device is the right one for the data, but the position is invalid. A controller
+    // holds its pose and keeps running its button/finger animation below (it is physically in the
+    // user's hand). A camera-tracked hand holds pose and fingers until the data is valid again.
+    const bool holdInvalid = enabled && !dataValid && ShouldMaintain(dataKind);
+
+    // Case B: nothing usable for this hand: no input at all, or only invalid input that this device
+    // would not use anyway. Stay connected where we were. If the other kind of input is valid this
+    // is a normal hand-over between controllers and hand tracking, and the device switches off as
+    // usual so that two devices never claim the same hand.
+    const bool holdInactive = !enabled && !(dataKind != DriveKind_None && dataValid)
+        && ShouldMaintain(m_lastDriveKind) && CanHoldPose();
+
+    if (holdInactive) {
+        SetHoldState(2);
         HoldPose(predictionS);
         m_poseTargetTimestampNs = targetTimestampNs;
         return false;
     }
 
-    // Case 2: data for this device, but the position is invalid. Controllers hold their pose; their
-    // buttons and finger animation below still run because they come from the physical controller.
-    // Camera-tracked hands hold both pose and fingers; valid hand data never goes through here, so
-    // finger tracking is untouched while tracking is fine.
-    bool poseValid = true;
-    bool skeletonValid = true;
-    if (enabled) {
-        if (handSkeleton != nullptr) {
-            skeletonValid = IsValidHandRoot(*handSkeleton);
-        }
-        poseValid = controllerMotion != nullptr ? IsValidControllerMotion(*controllerMotion)
-                                                : skeletonValid;
-    }
-    const bool holdPose = maintainPose && enabled && !poseValid;
-
+    const bool holdPose = holdInvalid;
     if (holdPose) {
+        SetHoldState(1);
         if (CanHoldPose()) {
             HoldPose(predictionS);
         } else {
             SubmitUntrackedPose(predictionS);
         }
         m_poseTargetTimestampNs = targetTimestampNs;
+    } else {
+        SetHoldState(0);
     }
 
-    // Case 3 (everything else) is the regular upstream behavior below, including switching off the
-    // device that is not the active one (!enabled with data present).
+    // Everything else is the regular upstream behavior below, including switching a device off
+    // when it is not the active one.
 
     auto vr_driver_input = vr::VRDriverInput();
 
@@ -382,6 +431,7 @@ bool Controller::OnPoseUpdate(uint64_t targetTimestampNs, float predictionS, Ffi
         pose.poseTimeOffset = predictionS;
 
         m_poseHeld = false;
+        m_lastDriveKind = enabled ? dataKind : DriveKind_None;
         this->submit_pose(pose);
 
         m_poseTargetTimestampNs = targetTimestampNs;
@@ -390,7 +440,7 @@ bool Controller::OnPoseUpdate(uint64_t targetTimestampNs, float predictionS, Ffi
     // Early return to skip updating the skeleton
     if (!enabled) {
         return false;
-    } else if (maintainPose && handSkeleton != nullptr && !skeletonValid) {
+    } else if (holdInvalid && handSkeleton != nullptr && !skeletonValid) {
         // Camera-tracked hand with an invalid root: leave the skeleton and finger values as they
         // were. They resume updating on the first frame with valid data.
         return false;

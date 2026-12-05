@@ -1258,10 +1258,16 @@ Currently this cannot be reliably estimated automatically. The correct value sho
     pub button_mapping_config: AutomaticButtonMappingConfig,
 
     #[schema(strings(
-        display_name = "Maintain pose on tracking loss",
-        help = "When tracking is lost or reports an invalid position, controllers and hands stay where they last were instead of disappearing or jumping. Controller buttons and fingers keep working. Hand-tracking fingers freeze with the hand while tracking is invalid and resume as soon as it is valid again."
+        display_name = "Maintain controller pose on tracking loss",
+        help = "When a controller loses tracking or reports an invalid position, it stays where it last was instead of disappearing or jumping. Buttons, triggers and finger animation keep working. Applies after restarting SteamVR."
     ))]
-    pub maintain_position_on_tracking_loss: bool,
+    pub maintain_controller_pose_on_tracking_loss: bool,
+
+    #[schema(strings(
+        display_name = "Maintain hand pose on tracking loss",
+        help = "When camera-based hand tracking is lost or reports an invalid position, the hand and its fingers stay where they last were instead of disappearing. Fingers track normally whenever hand tracking is valid. Applies after restarting SteamVR."
+    ))]
+    pub maintain_hand_pose_on_tracking_loss: bool,
 }
 
 #[derive(SettingsSchema, Serialize, Deserialize, Clone, Copy)]
@@ -2082,7 +2088,8 @@ pub fn session_settings_default() -> SettingsDefault {
                             min_duration_s: 0.01,
                         },
                     },
-                    maintain_position_on_tracking_loss: false,
+                    maintain_controller_pose_on_tracking_loss: false,
+                    maintain_hand_pose_on_tracking_loss: false,
                 },
             },
             position_recentering_mode: PositionRecenteringModeDefault {

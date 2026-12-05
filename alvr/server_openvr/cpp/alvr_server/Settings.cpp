@@ -113,7 +113,15 @@ void Settings::Load() {
 
         m_enableControllers = config.get("controllers_enabled").get<bool>();
         m_controllerIsTracker = config.get("controller_is_tracker").get<bool>();
-        m_maintainPositionOnTrackingLoss = config.get("maintain_position_on_tracking_loss").get<bool>();
+        m_maintainControllerPoseOnTrackingLoss
+            = config.get("maintain_controller_pose_on_tracking_loss").get<bool>();
+        m_maintainHandPoseOnTrackingLoss
+            = config.get("maintain_hand_pose_on_tracking_loss").get<bool>();
+        Info(
+            "Maintain pose on tracking loss: controllers=%d hands=%d\n",
+            m_maintainControllerPoseOnTrackingLoss,
+            m_maintainHandPoseOnTrackingLoss
+        );
 
         m_enableBodyTrackingFakeVive = config.get("body_tracking_vive_enabled").get<bool>();
         m_bodyTrackingHasLegs = config.get("body_tracking_has_legs").get<bool>();

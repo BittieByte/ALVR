@@ -25,12 +25,20 @@ private:
 
     uint64_t m_poseTargetTimestampNs;
 
-    // Maintain-pose-on-tracking-loss support (see Settings::m_maintainPositionOnTrackingLoss).
+    // Maintain-pose-on-tracking-loss support (see Settings::m_maintainControllerPoseOnTrackingLoss
+    // and Settings::m_maintainHandPoseOnTrackingLoss).
+    enum DriveKind { DriveKind_None, DriveKind_Controller, DriveKind_Hand };
+    // What drove this device the last time it was live: controller data or camera hand data.
+    DriveKind m_lastDriveKind = DriveKind_None;
+    // 0 = live, 1 = holding because the position is invalid, 2 = holding because input was lost.
+    int m_holdState = 0;
     // True while the last submitted pose was a re-submission of an older one.
     bool m_poseHeld = false;
+    bool ShouldMaintain(DriveKind kind) const;
     bool CanHoldPose() const;
     void HoldPose(float predictionS);
     void SubmitUntrackedPose(float predictionS);
+    void SetHoldState(int newState);
 
     // These variables are used for controller hand animation
     // todo: move to rust
