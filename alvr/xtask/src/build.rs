@@ -128,10 +128,12 @@ pub fn build_streamer(
         sh.set_var("ALVR_ROOT_DIR", root);
     }
 
-    // build server
+    // Build the driver and the dashboard in a single cargo invocation. Building each from its own
+    // crate directory resolves different feature sets for the dependencies they share (e.g.
+    // windows-sys, syn, serde), so about a hundred crates used to be compiled twice.
     {
         let gpl_flag = if gpl {
-            vec!["--features", "gpl"]
+            vec!["--features", "alvr_server_openvr/gpl"]
         } else {
             vec![]
         };
@@ -142,10 +144,10 @@ pub fn build_streamer(
             vec![]
         };
 
-        let _push_guard = sh.push_dir(afs::crate_dir("server_openvr"));
+        let _push_guard = sh.push_dir(afs::workspace_dir());
         cmd!(
             sh,
-            "cargo build {common_flags_ref...} {gpl_flag...} {profiling_flag...}"
+            "cargo build {common_flags_ref...} -p alvr_server_openvr -p alvr_dashboard {gpl_flag...} {profiling_flag...}"
         )
         .run()
         .unwrap();
@@ -165,12 +167,6 @@ pub fn build_streamer(
             )
             .unwrap();
         }
-    }
-
-    // Build dashboard
-    {
-        let _push_guard = sh.push_dir(afs::crate_dir("dashboard"));
-        cmd!(sh, "cargo build {common_flags_ref...}").run().unwrap();
 
         sh.copy_file(
             artifacts_dir.join(afs::exec_fname("alvr_dashboard")),
