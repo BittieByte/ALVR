@@ -11,6 +11,7 @@ name: Build Windows streamer
 # Caching notes
 #   - Rust dependencies, the cargo registry and cargo-installed tools (cargo-about) are cached by
 #     Swatinem/rust-cache. ALVR's own crates are rebuilt each time, which is the fast part.
+#   - The FFmpeg archive is cached separately, keyed by its checksum.
 #   - A cache saved by a branch is only visible to that branch and to the repository's default
 #     branch. Tag runs can only read the default branch's cache, so set your build branch as the
 #     default branch (Settings > Branches) or do releases through "Run workflow".
@@ -30,6 +31,11 @@ on:
         type: string
         required: false
         default: ""
+      gpl:
+        description: "Bundle FFmpeg and the x264 software encoder (the same layout as the official Windows release)."
+        type: choice
+        options: ["yes", "no"]
+        default: "yes"
       lto:
         description: "Link-time optimization. 'off' is much faster to build; the runtime difference is negligible here."
         type: choice
@@ -54,6 +60,13 @@ env:
   # Read by cargo as the `lto` setting of [profile.distribution] (which `cargo xtask
   # package-streamer` uses). Without this override the profile uses fat LTO, which is very slow.
   CARGO_PROFILE_DISTRIBUTION_LTO: ${{ inputs.lto || 'off' }}
+  # "yes" on push/tag builds; only a manual run can turn it off.
+  GPL: ${{ inputs.gpl || 'yes' }}
+  # FFmpeg 7.1.1 GPL shared build. The driver needs the FFmpeg 7.x DLLs (avcodec-61 etc.), and the
+  # BtbN "latest" builds that ALVR v20 downloads no longer include 7.1, so this exact release asset
+  # is fetched instead and checked against this hash.
+  FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build-shared.zip
+  FFMPEG_SHA256: 9f28727e8b472a04c1d2e520aaa425dca82721b995139b35710091130ea6e699
 
 jobs:
   build:
@@ -100,15 +113,44 @@ jobs:
           # Releases built from a tag would save a cache nothing else can read.
           save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
-      # `zip` is what `cargo xtask package-streamer` calls to create the final archive.
-      - name: Install zip
+      # `cargo xtask package-streamer` calls `zip` to create the archive and `unzip` to unpack FFmpeg.
+      - name: Install zip and unzip
         run: |
           for ($attempt = 1; $attempt -le 3; $attempt++) {
-            choco install zip -y --no-progress --limit-output
+            choco install zip unzip -y --no-progress --limit-output
             if ($LASTEXITCODE -eq 0) { break }
             Start-Sleep -Seconds (15 * $attempt)
           }
-          if ($LASTEXITCODE -ne 0) { throw "choco install zip failed" }
+          if ($LASTEXITCODE -ne 0) { throw "choco install zip unzip failed" }
+
+      - name: Restore FFmpeg archive cache
+        if: ${{ env.GPL == 'yes' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ffmpeg-cache
+          key: ffmpeg-7.1.1-full_build-shared-${{ env.FFMPEG_SHA256 }}
+
+      - name: Fetch and verify FFmpeg
+        if: ${{ env.GPL == 'yes' }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "ffmpeg-cache"
+          $zip = Join-Path $dir "ffmpeg.zip"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+
+          if (-not (Test-Path $zip)) {
+            curl.exe -L --fail --retry 5 --retry-delay 5 -o $zip $env:FFMPEG_URL
+            if ($LASTEXITCODE -ne 0) { throw "Downloading FFmpeg failed" }
+          }
+
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($hash -ne $env:FFMPEG_SHA256) {
+            Remove-Item $zip -Force
+            throw "FFmpeg archive checksum mismatch: got $hash, expected $env:FFMPEG_SHA256"
+          }
+          Write-Host "FFmpeg archive verified: $hash"
+
+          # `cargo xtask` unpacks this file instead of downloading its own copy.
+          "ALVR_FFMPEG_ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # Installed here (after the cache restore) so it lands in the cache. The same install inside
       # xtask then does nothing.
@@ -119,8 +161,50 @@ jobs:
 
       - name: Build and package the streamer
         run: |
-          cargo xtask package-streamer --ci
+          $flags = @("--ci")
+          if ($env:GPL -eq "yes") { $flags += "--gpl" }
+          cargo xtask package-streamer @flags
           if ($LASTEXITCODE -ne 0) { throw "package-streamer failed" }
+
+      # Fails the build if anything the streamer needs is missing from the zip.
+      - name: Verify package contents
+        run: |
+          $expected = @(
+            "ALVR Dashboard.exe",
+            "driver.vrdrivermanifest",
+            "bin/win64/driver_alvr_server.dll",
+            "bin/win64/alvr_server_openvr.pdb",
+            "bin/win64/openvr_api.dll",
+            "bin/win64/vcruntime140_1.dll",
+            "licenses/ALVR.txt",
+            "licenses/dependencies.html",
+            "licenses/Valve.txt"
+          )
+          if ($env:GPL -eq "yes") {
+            $expected += @(
+              "bin/win64/avcodec-61.dll",
+              "bin/win64/avdevice-61.dll",
+              "bin/win64/avfilter-10.dll",
+              "bin/win64/avformat-61.dll",
+              "bin/win64/avutil-59.dll",
+              "bin/win64/postproc-58.dll",
+              "bin/win64/swresample-5.dll",
+              "bin/win64/swscale-8.dll",
+              "licenses/FFmpeg.txt"
+            )
+          }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path build/alvr_streamer_windows.zip))
+          $entries = $zip.Entries | ForEach-Object { $_.FullName }
+          $zip.Dispose()
+
+          $entries | Sort-Object | ForEach-Object { Write-Host "  $_" }
+          $missing = $expected | Where-Object { $entries -notcontains $_ }
+          if ($missing) {
+            throw ("Missing from the package: " + ($missing -join ", "))
+          }
+          Write-Host "All $($expected.Count) expected files are present."
 
       - name: Check output
         run: |
@@ -150,8 +234,12 @@ jobs:
             Write-Host "Release $tag exists, replacing its zip"
             gh release upload $tag $zip --clobber
           } else {
-            $notes = "Windows streamer built from commit $env:GITHUB_SHA (ref: $env:GITHUB_REF_NAME) by GitHub Actions.`n`n" +
-              "Hardware video encoding only (NVIDIA NVENC and AMD AMF). The GPL software encoder is not included."
+            $notes = "Windows streamer built from commit $env:GITHUB_SHA (ref: $env:GITHUB_REF_NAME) by GitHub Actions.`n`n"
+            if ($env:GPL -eq "yes") {
+              $notes += "Includes FFmpeg 7.1.1 (GPL) for the software encoder."
+            } else {
+              $notes += "Hardware video encoding only (NVIDIA NVENC and AMD AMF). The GPL software encoder is not included."
+            }
             gh release create $tag $zip --target $env:GITHUB_SHA --title "ALVR $tag" --notes $notes
           }
           if ($LASTEXITCODE -ne 0) { throw "Publishing the release failed" }

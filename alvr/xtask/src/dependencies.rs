@@ -57,21 +57,33 @@ Cflags: -I${{includedir}}
     cmd!(sh, "setx PKG_CONFIG_PATH {deps_path}").run().unwrap();
 }
 
+// FFmpeg 7.1.1 (GPL, shared libraries). The driver is built against the 7.x ABI, so the DLLs are
+// avcodec-61, avformat-61, avutil-59, etc. This is a permanent tagged GitHub release asset; the
+// BtbN "latest" builds this used to point at no longer include FFmpeg 7.1.
+const FFMPEG_WINDOWS_DIR_NAME: &str = "ffmpeg-7.1.1-full_build-shared";
+const FFMPEG_WINDOWS_URL: &str = "https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build-shared.zip";
+
 pub fn prepare_ffmpeg_windows(deps_path: &Path) {
-    command::download_and_extract_zip(
-        &format!(
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/{}",
-            "ffmpeg-n7.1-latest-win64-gpl-shared-7.1.zip"
-        ),
-        deps_path,
-    )
-    .unwrap();
+    // CI can provide a pre-downloaded, checksum-verified copy of the archive.
+    if let Some(local_zip) = std::env::var_os("ALVR_FFMPEG_ZIP") {
+        let sh = Shell::new().unwrap();
+        command::unzip(&sh, Path::new(&local_zip), deps_path).unwrap();
+    } else {
+        command::download_and_extract_zip(FFMPEG_WINDOWS_URL, deps_path).unwrap();
+    }
 
     fs::rename(
-        deps_path.join("ffmpeg-n7.1-latest-win64-gpl-shared-7.1"),
+        deps_path.join(FFMPEG_WINDOWS_DIR_NAME),
         deps_path.join("ffmpeg"),
     )
     .unwrap();
+
+    // Packaging copies "ffmpeg/LICENSE.txt" into the streamer's licenses folder.
+    fs::copy(
+        deps_path.join("ffmpeg/LICENSE"),
+        deps_path.join("ffmpeg/LICENSE.txt"),
+    )
+    .ok();
 }
 
 pub fn prepare_windows_deps(skip_admin_priv: bool, gpl: bool) {
